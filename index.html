@@ -1,0 +1,157 @@
+<!doctype html>
+<html lang="en"><head><meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<title>Investment tracker</title>
+<meta name="claude:search" content="An investment tracker for mutual funds, shares, bonds, gold and more. You enter each investment and an expected CAGR, then see estimated and actual returns between any two dates.">
+<link href="https://fonts.googleapis.com/css2?family=Anek+Latin:wght@400;500;700&display=swap" rel="stylesheet">
+<style>
+:root{--bg:#f3f6f5;--card:#fff;--ink:#132a2b;--mute:#5a6f70;--line:#d5dfde;--teal:#0f6b66;--gold:#b98a1c;--up:#17783f;--down:#b3362c;color-scheme:light;box-sizing:border-box;padding:env(safe-area-inset-top,0) 0 env(safe-area-inset-bottom,0)}
+@media(prefers-color-scheme:dark){:root:not([data-theme=light]){--bg:#0e1b1c;--card:#162728;--ink:#e7f0ee;--mute:#9bb2b0;--line:#2b4243;--teal:#4cbdb3;--gold:#e2b64a;--up:#5ccf88;--down:#ff8a7d;color-scheme:dark}}
+:root[data-theme=dark]{--bg:#0e1b1c;--card:#162728;--ink:#e7f0ee;--mute:#9bb2b0;--line:#2b4243;--teal:#4cbdb3;--gold:#e2b64a;--up:#5ccf88;--down:#ff8a7d;color-scheme:dark}
+*{box-sizing:border-box}
+body{margin:0;background:var(--bg);color:var(--ink);font:16px/1.4 "Anek Latin",system-ui,sans-serif}
+main{max-width:1000px;margin:auto;padding:20px 16px}
+h1{margin:0;font-size:1.3rem}h2{font-size:1.1rem;margin:28px 0 10px}
+.big{font-size:2.8rem;font-weight:700;margin:6px 0 0}
+.mute{color:var(--mute)}.up{color:var(--up)}.down{color:var(--down)}
+.grid{display:grid;gap:10px;grid-template-columns:repeat(auto-fit,minmax(150px,1fr))}
+.box,form{background:var(--card);border:1px solid var(--line);border-radius:10px;padding:12px}
+button.box{text-align:left;cursor:pointer;border-top:4px solid var(--gold)}
+button.box[aria-pressed=true]{outline:2px solid var(--teal)}
+.box b{display:block;font-size:1.2rem}
+label{font-size:.85rem;color:var(--mute);display:block}
+input,select,button{font:inherit;color:var(--ink);background:var(--card);border:1px solid var(--line);border-radius:7px;padding:8px}
+label input,label select{width:100%;display:block}
+.go{background:var(--teal);color:var(--card);border:0;font-weight:700}
+.wrap{overflow-x:auto;background:var(--card);border:1px solid var(--line);border-radius:10px}
+table{border-collapse:collapse;width:100%;font-size:.92rem;white-space:nowrap;font-variant-numeric:tabular-nums}
+th,td{padding:8px 10px;text-align:right;border-bottom:1px solid var(--line)}
+th:first-child,td:first-child{text-align:left}
+td button{padding:3px 8px;margin-left:4px}
+</style></head><body><main>
+<h1>Investment tracker</h1>
+<div class="grid" style="margin-top:12px">
+<label>From date<input type="date" id="from"></label>
+<label>To date<input type="date" id="to"></label>
+</div>
+<p class="big" id="total">₹0</p>
+<div class="mute">Estimated value on the “To” date</div>
+<div class="grid" id="sum" style="margin-top:12px"></div>
+<h2>By investment type</h2>
+<div class="grid" id="types"></div>
+<h2 id="ftitle">Add an investment</h2>
+<form id="f" class="grid">
+<label>Type<select name="type"></select></label>
+<label>Name<input name="name" required placeholder="e.g. Nifty index fund"></label>
+<label>How<select name="mode"><option>Lumpsum</option><option>SIP</option></select></label>
+<label>Amount ₹ (per month if SIP)<input name="amt" type="number" min="1" step="any" required></label>
+<label>Investment date<input name="date" type="date" required></label>
+<label>Expected CAGR %<input name="rate" type="number" step="any" min="-99" value="12" required></label>
+<label>Current value ₹ (optional)<input name="cur" type="number" min="0" step="any"></label>
+<label>Value checked on<input name="curDate" type="date"></label>
+<button class="go">Save investment</button>
+<button type="button" id="cancel">Clear</button>
+</form>
+<p id="msg" class="mute" role="status">Loading your investments…</p>
+<h2>Your investments</h2>
+<div class="wrap"><table><thead><tr><th>Investment</th><th>Date</th><th>Days</th><th>Invested</th><th>Estimated value</th><th>Estimated return</th><th>Actual return</th><th></th></tr></thead><tbody id="rows"></tbody></table></div>
+<p class="mute">Estimates compound your CAGR daily from each investment date. They are not market prices. “Actual” uses the current value you type, with yearly rate shown after one year.</p>
+</main>
+<script>
+const TYPES=["Mutual funds","Shares","Government bonds","Private bonds","Gold","Fixed / recurring deposit","PPF / EPF","NPS","Real estate","Crypto","Other"];
+const $=id=>document.getElementById(id),f=$("f"),DAY=864e5;
+const iso=d=>new Date(d-d.getTimezoneOffset()*6e4).toISOString().slice(0,10);
+const today=iso(new Date()),T=s=>Date.parse(s);
+const rs=n=>(n<0?"−":"")+"₹"+Math.round(Math.abs(n)).toLocaleString("en-IN");
+const esc=s=>String(s).replace(/[&<>"']/g,c=>"&#"+c.charCodeAt(0)+";");
+let items=[],filter="",editing=null,asking=null,ready=false;
+$("to").value=today;
+f.type.innerHTML=TYPES.map(t=>`<option>${t}</option>`).join("");
+f.date.value=today;
+
+function flows(x,end){
+  if(x.date>end)return[];
+  if(x.mode!=="SIP")return[[x.date,x.amt]];
+  const [y,m,d]=x.date.split("-").map(Number),out=[];
+  for(let i=0;;i++){
+    const last=new Date(Date.UTC(y,m+i,0)).getUTCDate();
+    const s=new Date(Date.UTC(y,m-1+i,Math.min(d,last))).toISOString().slice(0,10);
+    if(s>end)return out;
+    out.push([s,x.amt]);
+  }
+}
+const grow=(fl,end,r)=>fl.reduce((s,[d,a])=>s+a*Math.pow(1+r,(T(end)-T(d))/DAY/365),0);
+function calc(x){
+  const to=$("to").value||today,from=$("from").value,r=x.rate/100;
+  const fl=flows(x,to),inv=fl.reduce((s,p)=>s+p[1],0),val=grow(fl,to,r);
+  const before=from?flows(x,from):[],v0=from?grow(before,from,r):0;
+  const added=inv-before.reduce((s,p)=>s+p[1],0);
+  let actual=null;
+  if(x.cur!==null&&x.curDate){
+    const a=flows(x,x.curDate),ai=a.reduce((s,p)=>s+p[1],0);
+    if(ai){
+      let yearly=null;
+      if(T(x.curDate)-T(x.date)>=365*DAY){
+        let lo=-.99,hi=10;
+        for(let i=0;i<60;i++){const m=(lo+hi)/2;grow(a,x.curDate,m)>x.cur?hi=m:lo=m}
+        yearly=lo*100;
+      }
+      actual={gain:x.cur-ai,pct:(x.cur/ai-1)*100,yearly};
+    }
+  }
+  return{inv,val,gain:val-inv,period:from?val-v0-added:val-inv,base:from?v0+added:inv,days:Math.max(0,Math.floor((T(to)-T(x.date))/DAY)),actual};
+}
+const tone=n=>n<0?"down":"up";
+const pct=(g,b)=>b?` (${(g/b*100).toFixed(2)}%)`:"";
+function render(){
+  const all=items.map(x=>({x,c:calc(x)}));
+  const add=(l,k)=>l.reduce((s,o)=>s+o.c[k],0);
+  const inv=add(all,"inv"),val=add(all,"val"),pg=add(all,"period"),pb=add(all,"base");
+  const bad=$("from").value&&$("from").value>$("to").value;
+  $("total").textContent=rs(val);
+  $("sum").innerHTML=`<div class="box">Total invested<b>${rs(inv)}</b></div><div class="box">Total return<b class="${tone(val-inv)}">${rs(val-inv)}${pct(val-inv,inv)}</b></div><div class="box">Return between your dates<b class="${tone(pg)}">${bad?"“From” is after “To”":rs(pg)+pct(pg,pb)}</b></div>`;
+  $("types").innerHTML=TYPES.map(t=>{
+    const l=all.filter(o=>o.x.type===t),v=add(l,"val"),i=add(l,"inv");
+    return`<button class="box" data-type="${t}" aria-pressed="${filter===t}">${t}<b>${rs(v)}</b><span class="mute">${l.length?`Invested ${rs(i)}, ${val?(v/val*100).toFixed(0):0}% of total`:"Nothing yet"}</span></button>`;
+  }).join("");
+  $("rows").innerHTML=all.filter(o=>!filter||o.x.type===filter).sort((a,b)=>b.x.date.localeCompare(a.x.date)).map(({x,c})=>`<tr><td><strong>${esc(x.name)}</strong><br><span class="mute">${esc(x.type)}, ${esc(x.mode)}, ${x.rate}%</span></td><td>${x.date}</td><td>${c.inv?c.days:"Planned"}</td><td>${rs(c.inv)}</td><td>${rs(c.val)}</td><td class="${tone(c.gain)}">${rs(c.gain)}${pct(c.gain,c.inv)}</td><td>${c.actual?`<span class="${tone(c.actual.gain)}">${rs(c.actual.gain)} (${c.actual.pct.toFixed(2)}%)</span><br><span class="mute">${c.actual.yearly===null?"":c.actual.yearly.toFixed(2)+"% a year, "}on ${x.curDate}</span>`:"–"}</td><td><button data-edit="${x.id}">Edit</button><button data-del="${x.id}">${asking===x.id?"Confirm delete":"Delete"}</button></td></tr>`).join("")||`<tr><td colspan="8">No investments ${filter?"of this type":"yet. Add your first one above"}.</td></tr>`;
+}
+function reset(){editing=null;f.reset();f.date.value=today;$("ftitle").textContent="Add an investment"}
+$("cancel").onclick=reset;
+$("from").onchange=$("to").onchange=render;
+document.onclick=async e=>{
+  const b=e.target.closest("button");if(!b)return;
+  const{type,edit,del}=b.dataset;
+  if(type){filter=filter===type?"":type;if(filter)f.type.value=filter;render()}
+  if(edit){
+    const x=items.find(i=>i.id===edit);editing=edit;
+    for(const k of["type","name","mode","amt","date","rate","cur","curDate"])f[k].value=x[k]??"";
+    $("ftitle").textContent="Edit investment";f.scrollIntoView();
+  }
+  if(del){
+    if(asking!==del){asking=del;render();return}
+    asking=null;
+    try{await remove(del);if(editing===del)reset()}catch{$("msg").textContent="Could not delete. Try again."}
+  }
+};
+let save,remove;
+f.onsubmit=async e=>{
+  e.preventDefault();
+  if(!ready){$("msg").textContent="Still loading. Try again in a moment.";return}
+  const d=Object.fromEntries(new FormData(f));
+  d.amt=+d.amt;d.rate=+d.rate;
+  d.cur=d.cur===""?null:+d.cur;
+  if(d.cur!==null&&!d.curDate)d.curDate=today;
+  const id=editing||"i"+Date.now();
+  try{await save(id,d);reset();$("msg").textContent="Saved."}catch{$("msg").textContent="Could not save. Try again."}
+};
+function local(){
+  const K="invest-tracker";
+  try{items=JSON.parse(localStorage.getItem(K))||[]}catch{}
+  const put=()=>{localStorage.setItem(K,JSON.stringify(items));render()};
+  save=async(id,d)=>{items=items.filter(i=>i.id!==id).concat({...d,id});put()};
+  remove=async id=>{items=items.filter(i=>i.id!==id);put()};
+  ready=true;$("msg").textContent="Your entries are saved only in this browser, on this device.";render();
+}
+local();
+</script></body></html>
